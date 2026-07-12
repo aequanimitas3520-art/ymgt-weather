@@ -52,7 +52,15 @@ h1{font-size:20px;font-weight:700;letter-spacing:.01em}
 .day .p{font-size:11px;color:var(--accent);margin-top:4px;font-weight:600}
 
 /* hourly */
-#chart{width:100%;height:auto;display:block}
+.chartwrap{position:relative}
+#chart{width:100%;height:auto;display:block;touch-action:none}
+#tip{
+  position:absolute;top:-6px;display:none;transform:translateX(-50%);
+  background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:6px 10px;font-size:13px;font-weight:600;white-space:nowrap;
+  box-shadow:0 4px 14px rgba(0,0,0,.18);pointer-events:none;z-index:2;
+}
+#tip .fl{font-weight:400;color:var(--sub);font-size:12px}
 .pops{display:flex;margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
 .pops div{flex:1;text-align:center}
 .pops .h{font-size:11px;color:var(--sub);margin-top:3px}
@@ -91,7 +99,10 @@ footer a{color:inherit}
 
   <div class="card">
     <h2>時間ごとの気温・降水確率</h2>
-    <svg id="chart" viewBox="0 0 560 150" preserveAspectRatio="none"></svg>
+    <div class="chartwrap" id="chartwrap">
+      <svg id="chart" viewBox="0 0 560 150" preserveAspectRatio="none"></svg>
+      <div id="tip"></div>
+    </div>
     <div class="pops" id="pops"></div>
   </div>
 
@@ -125,6 +136,14 @@ const WARN={'02':'暴風雪警報','03':'大雨警報','04':'洪水警報','05':
 '18':'洪水注意報','19':'高潮注意報','20':'濃霧注意報','21':'乾燥注意報','22':'なだれ注意報','23':'低温注意報','24':'霜注意報',
 '25':'着氷注意報','26':'着雪注意報','32':'暴風雪特別警報','33':'大雨特別警報','35':'暴風特別警報','36':'大雪特別警報','37':'波浪特別警報','38':'高潮特別警報'};
 const DOW=['日','月','火','水','木','金','土'];
+// WMOコード(Open-Meteo時間別) → 絵文字
+function wmoIcon(c){
+  if(c==null)return'☁️';
+  if(c<=1)return'☀️'; if(c===2)return'⛅'; if(c===3)return'☁️';
+  if(c<=49)return'🌫️'; if(c<=57)return'🌦️'; if(c<=67)return'🌧️';
+  if(c<=79)return'🌨️'; if(c<=82)return'🌧️'; if(c<=86)return'🌨️';
+  return'⛈️';
+}
 
 async function load(){
   try{
@@ -132,7 +151,7 @@ async function load(){
       fetch(`https://www.jma.go.jp/bosai/forecast/data/forecast/${PREF}.json`).then(r=>r.json()),
       fetch(`https://www.jma.go.jp/bosai/warning/data/warning/${PREF}.json`).then(r=>r.json()),
       fetch(`https://www.jma.go.jp/bosai/forecast/data/overview_forecast/${PREF}.json`).then(r=>r.json()),
-      fetch(`https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&models=jma_seamless&current=temperature_2m&hourly=temperature_2m&timezone=Asia%2FTokyo&forecast_days=2`).then(r=>r.json())
+      fetch(`https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&models=jma_seamless&current=temperature_2m&hourly=temperature_2m,weather_code,apparent_temperature&timezone=Asia%2FTokyo&forecast_days=2`).then(r=>r.json())
     ]);
     render(fc,warn,ov,om);
   }catch(e){
@@ -220,9 +239,13 @@ function render(fc,warn,ov,om){
   const ht=om.hourly.time, hv=om.hourly.temperature_2m;
   const start=ht.findIndex(t=>new Date(t)>=now)-1;
   const s=Math.max(0,start);
-  const temps=hv.slice(s,s+25).filter(v=>v!=null);
-  const times=ht.slice(s,s+25);
-  drawChart(temps,times);
+  let n=hv.slice(s,s+25).findIndex(v=>v==null);
+  if(n<0)n=Math.min(25,hv.length-s);
+  const temps=hv.slice(s,s+n);
+  const times=ht.slice(s,s+n);
+  const codes=om.hourly.weather_code.slice(s,s+n);
+  const feels=om.hourly.apparent_temperature.slice(s,s+n);
+  drawChart(temps,times,codes,feels);
 
   // ---- 降水確率 (気象庁6時間区分) ----
   const popTs=short.timeSeries[1];
@@ -256,13 +279,15 @@ function render(fc,warn,ov,om){
   $('overview').textContent=(ov.text||'').replace(/\n+/g,'\n').split('\n').slice(0,4).join(' ');
 }
 
-function drawChart(temps,times){
+let chartState=null;
+function drawChart(temps,times,codes,feels){
   const svg=$('chart'); svg.innerHTML='';
   if(temps.length<2)return;
   const W=560,H=150,pad=26,bot=26;
   const min=Math.min(...temps),max=Math.max(...temps),range=Math.max(max-min,2);
   const x=i=>pad/2+i*(W-pad)/(temps.length-1);
   const y=v=>18+((max-v)/range)*(H-18-bot-14);
+  chartState={temps,times,codes,feels,x,y,W,H,bot};
   let path=`M ${x(0)} ${y(temps[0])}`;
   for(let i=1;i<temps.length;i++){
     const cx=(x(i-1)+x(i))/2;
@@ -295,7 +320,51 @@ function drawChart(temps,times){
     h.textContent=new Date(times[i]).getHours()+'時';
     svg.appendChild(h);
   }
+  // スクラブ用カーソル(点線+ドット)
+  const cur=document.createElementNS(ns,'g');
+  cur.setAttribute('id','cursor');cur.style.display='none';
+  cur.innerHTML=`<line y1="6" y2="${H-bot}" stroke="var(--sub)" stroke-width="1" stroke-dasharray="3 3"/>
+    <circle r="5" fill="var(--curve)" stroke="var(--card)" stroke-width="2"/>`;
+  svg.appendChild(cur);
 }
+
+// ---- グラフのなぞり操作 ----
+(function(){
+  const wrap=$('chartwrap'),svg=$('chart'),tip=$('tip');
+  function show(clientX){
+    if(!chartState)return;
+    const st=chartState,r=svg.getBoundingClientRect();
+    const vx=(clientX-r.left)/r.width*st.W;
+    let i=Math.round((vx-13)/(st.W-26)*(st.temps.length-1));
+    i=Math.max(0,Math.min(st.temps.length-1,i));
+    const cx=st.x(i),cy=st.y(st.temps[i]);
+    const cur=svg.querySelector('#cursor');
+    cur.style.display='';
+    cur.querySelector('line').setAttribute('x1',cx);
+    cur.querySelector('line').setAttribute('x2',cx);
+    const c=cur.querySelector('circle');
+    c.setAttribute('cx',cx);c.setAttribute('cy',cy);
+    const d=new Date(st.times[i]);
+    tip.innerHTML=`${wmoIcon(st.codes[i])} ${Math.round(st.temps[i])}° ${d.getHours()}:00 <span class="fl">体感 ${Math.round(st.feels[i])}°</span>`;
+    tip.style.display='block';
+    // 吹き出しをカード内に収める
+    const px=cx/st.W*r.width;
+    const half=tip.offsetWidth/2;
+    tip.style.left=Math.max(half,Math.min(r.width-half,px))+'px';
+  }
+  function hide(){
+    tip.style.display='none';
+    const cur=svg.querySelector('#cursor');
+    if(cur)cur.style.display='none';
+  }
+  wrap.addEventListener('pointerdown',e=>show(e.clientX));
+  wrap.addEventListener('pointermove',e=>{
+    if(e.pointerType==='mouse'||e.buttons)show(e.clientX);
+  });
+  wrap.addEventListener('pointerup',hide);
+  wrap.addEventListener('pointerleave',hide);
+  wrap.addEventListener('pointercancel',hide);
+})();
 
 load();
 // 10分以上経って再表示されたら自動更新
