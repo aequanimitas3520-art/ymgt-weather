@@ -1,0 +1,9 @@
+{
+  "name": "山形市の天気",
+  "short_name": "山形の天気",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#f2efe9",
+  "theme_color": "#f2efe9",
+  "icons": [{ "src": "icon.png", "sizes": "180x180", "type": "image/png" }]
+}
